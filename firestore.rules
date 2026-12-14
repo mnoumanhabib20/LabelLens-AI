@@ -1,0 +1,61 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    match /users/{userId} {
+      allow read, write: if isOwner(userId);
+
+      match /preferences/{prefId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /analyses/{analysisId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == userId);
+      }
+
+      match /comparisons/{comparisonId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == userId);
+      }
+
+      match /products/{productId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == userId);
+      }
+
+      match /favorites/{favoriteId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == userId);
+      }
+
+      match /activity/{activityId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == userId);
+      }
+
+      match /notifications/{notificationId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && (!('ownerId' in request.resource.data) || request.resource.data.ownerId == userId);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
