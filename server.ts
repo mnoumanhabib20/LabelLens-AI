@@ -18,13 +18,39 @@ import type {
   ProductReport,
   UserPreferences,
 } from './src/types/labellens.ts';
+import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  deleteAnalysesBulkRows,
+  deleteAnalysisRow,
+  deleteComparisonRow,
+  deleteFavoriteRow,
+  deleteNotificationRow,
+  deleteSavedProductRow,
+  deleteUserCascade,
+  getOrCreateUser,
+  getWorkspaceSnapshot,
+  insertActivityRow,
+  insertComparisonRow,
+  insertNotificationRow,
+  markAllNotificationsReadRows,
+  markNotificationReadRow,
+  renameComparisonRow,
+  updateAnalysisRow,
+  updateSavedProductRow,
+  updateUserDisplayNameRow,
+  upsertAnalysisRow,
+  upsertFavoriteRow,
+  upsertPreferencesRow,
+  upsertSavedProductRow,
+} from './src/db/workspace.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// gemini-3.5-flash-lite with ThinkingLevel.MINIMAL gives sub-3s structured responses.
-// gemini-4-hydrogen uses ThinkingLevel.LOW (MINIMAL is not supported on gemini-4-hydrogen) as fallback.
-const FAST_MODEL_NAME = 'gemini-3.5-flash-lite';
+// gemini-3.1-flash-lite provides ultra-fast (~2-7s) multimodal & JSON generation.
+// gemini-3.5-flash-lite (MINIMAL) and gemini-4-hydrogen (LOW) serve as failover pools.
+const FAST_MODEL_NAME = 'gemini-3.1-flash-lite';
+const SECONDARY_FAST_MODEL_NAME = 'gemini-3.5-flash-lite';
 const FALLBACK_MODEL_NAME = 'gemini-4-hydrogen';
 const ALLOWED_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 
@@ -62,7 +88,7 @@ function getAiClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
-      timeout: 22000,
+      timeout: 16000,
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -73,8 +99,17 @@ function getAiClient(): GoogleGenAI {
 function parseModelJson(text: string | undefined): unknown {
   if (!text) return {};
   const trimmed = text.trim();
-  const fenced = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-  return JSON.parse(fenced);
+  const fenced = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  try {
+    return JSON.parse(fenced);
+  } catch {
+    const start = fenced.indexOf('{');
+    const end = fenced.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(fenced.slice(start, end + 1));
+    }
+    throw new Error('AI response could not be parsed as valid JSON.');
+  }
 }
 
 function extractReadableErrorMessage(raw: string): string {
@@ -88,17 +123,31 @@ function extractReadableErrorMessage(raw: string): string {
 }
 
 function sendGeminiError(res: Response, err: unknown, fallbackMessage: string) {
-  const errorObj = err as { status?: number; statusCode?: number; message?: string };
+  const errorObj = err as { status?: number; statusCode?: number; message?: string; name?: string };
   const rawMessage = errorObj?.message || fallbackMessage;
-  const message = extractReadableErrorMessage(rawMessage);
+  let message = extractReadableErrorMessage(rawMessage);
   let status = errorObj?.statusCode || errorObj?.status || 500;
 
   if (message.includes('PERMISSION_DENIED') || message.includes('API_KEY_INVALID')) {
     status = 403;
   } else if (message.includes('RESOURCE_EXHAUSTED') || status === 429) {
     status = 429;
-  } else if (message.includes('UNAVAILABLE') || message.includes('high demand') || status === 503) {
+  } else if (
+    message.includes('UNAVAILABLE') ||
+    message.includes('high demand') ||
+    status === 503
+  ) {
     status = 503;
+    message =
+      'AI servers are experiencing a brief traffic spike. Please tap Retry Analysis in a moment, or switch to Paste List for faster text analysis.';
+  } else if (
+    errorObj?.name === 'AbortError' ||
+    message.toLowerCase().includes('aborted') ||
+    message.toLowerCase().includes('timed out')
+  ) {
+    status = 504;
+    message =
+      'The image analysis took longer than expected under current server load. Please tap Retry Analysis or crop closer to the ingredient panel.';
   } else if (status < 400 || status >= 600) {
     status = 500;
   }
@@ -107,28 +156,32 @@ function sendGeminiError(res: Response, err: unknown, fallbackMessage: string) {
   res.status(status).json({ error: message });
 }
 
-async function callWithRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
-  let lastErr: unknown;
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    try {
-      return await fn();
-    } catch (err) {
-      lastErr = err;
-      const msg = (err as { message?: string })?.message || '';
-      const status = (err as { status?: number })?.status;
-      const isTransient =
-        status === 503 ||
-        status === 429 ||
-        msg.includes('UNAVAILABLE') ||
-        msg.includes('high demand') ||
-        msg.includes('503');
-      if (!isTransient || attempt === maxAttempts) {
-        throw err;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
-    }
+function isRetryableGeminiError(err: unknown): boolean {
+  const e = err as { status?: number; statusCode?: number; message?: string; name?: string };
+  const status = e?.statusCode || e?.status;
+  const msg = (e?.message || '').toLowerCase();
+  if (
+    status === 403 ||
+    status === 401 ||
+    msg.includes('api_key_invalid') ||
+    msg.includes('permission_denied')
+  ) {
+    return false;
   }
-  throw lastErr;
+  return (
+    status === 503 ||
+    status === 429 ||
+    status === 504 ||
+    status === 500 ||
+    e?.name === 'AbortError' ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('503') ||
+    msg.includes('429') ||
+    msg.includes('aborted') ||
+    msg.includes('timed out') ||
+    msg.includes('fetch failed')
+  );
 }
 
 async function generateFastJson(
@@ -139,44 +192,44 @@ async function generateFastJson(
     responseSchema: Record<string, unknown>;
   }
 ) {
-  try {
-    return await callWithRetry(
-      () =>
-        ai.models.generateContent({
-          model: FAST_MODEL_NAME,
-          contents: params.contents as never,
-          config: {
-            systemInstruction: params.systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-            responseMimeType: 'application/json',
-            responseSchema: params.responseSchema as never,
-          },
-        }),
-      2
-    );
-  } catch (err) {
-    const msg = (err as { message?: string })?.message || '';
-    const status = (err as { status?: number })?.status;
-    if (
-      status === 403 ||
-      status === 401 ||
-      msg.includes('API_KEY_INVALID') ||
-      msg.includes('PERMISSION_DENIED')
-    ) {
-      throw err;
+  const attempts: Array<{ model: string; thinkingLevel?: ThinkingLevel; delayMs: number }> = [
+    { model: FAST_MODEL_NAME, delayMs: 0 },
+    { model: SECONDARY_FAST_MODEL_NAME, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 250 },
+    { model: FAST_MODEL_NAME, delayMs: 600 },
+    { model: FALLBACK_MODEL_NAME, thinkingLevel: ThinkingLevel.LOW, delayMs: 1000 },
+  ];
+
+  let lastErr: unknown;
+  for (let i = 0; i < attempts.length; i += 1) {
+    const attempt = attempts[i];
+    if (attempt.delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
     }
-    // Resilient fallback using ThinkingLevel.LOW (MINIMAL is not supported on gemini-4-hydrogen)
-    return await ai.models.generateContent({
-      model: FALLBACK_MODEL_NAME,
-      contents: params.contents as never,
-      config: {
-        systemInstruction: params.systemInstruction,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: params.responseSchema as never,
-      },
-    });
+    try {
+      return await ai.models.generateContent({
+        model: attempt.model,
+        contents: params.contents as never,
+        config: {
+          systemInstruction: params.systemInstruction,
+          ...(attempt.thinkingLevel
+            ? { thinkingConfig: { thinkingLevel: attempt.thinkingLevel } }
+            : {}),
+          responseMimeType: 'application/json',
+          responseSchema: params.responseSchema as never,
+        },
+      });
+    } catch (err) {
+      lastErr = err;
+      if (!isRetryableGeminiError(err) || i === attempts.length - 1) {
+        throw err;
+      }
+      console.warn(
+        `[LabelLens Retry] Attempt ${i + 1} (${attempt.model}) transient error, switching pool...`
+      );
+    }
   }
+
+  throw lastErr;
 }
 
 function normalizeImageParts(body: Record<string, unknown>): ImagePayloadItem[] {
@@ -350,7 +403,7 @@ async function startServer() {
   // Allow cross-origin requests from static GitHub Pages deployments to hosted /api/* endpoints
   app.use('/api', (req: Request, res: Response, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     if (req.method === 'OPTIONS') {
       return res.sendStatus(204);
@@ -932,6 +985,258 @@ Strict Rules:
       return res.json(result);
     } catch (err) {
       return sendGeminiError(res, err, 'Failed to query Ask LabelLens assistant.');
+    }
+  });
+
+  // ============================================================================
+  // PROTECTED CLOUD SQL WORKSPACE ROUTES (/api/db/*)
+  // ============================================================================
+  const sendDbError = (res: Response, err: unknown, fallback: string) => {
+    const msg = err instanceof Error && err.message ? err.message : fallback;
+    const status = msg.includes('cannot be empty') || msg.includes('not found') ? 400 : 500;
+    return res.status(status).json({ error: msg });
+  };
+
+  app.post('/api/db/auth/sync', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const uid = req.user!.uid;
+      const profile = await getOrCreateUser({
+        uid,
+        email: req.user!.email || '',
+        displayName:
+          typeof req.user!.name === 'string' && req.user!.name.trim()
+            ? req.user!.name
+            : undefined,
+        photoURL: typeof req.user!.picture === 'string' ? req.user!.picture : '',
+        providerId:
+          typeof req.user!.firebase?.sign_in_provider === 'string'
+            ? req.user!.firebase.sign_in_provider
+            : 'google.com',
+      });
+      const snapshot = await getWorkspaceSnapshot(uid);
+      return res.json({ profile, ...snapshot });
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to load cloud workspace.');
+    }
+  });
+
+  app.patch('/api/db/profile', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName : '';
+      const profile = await updateUserDisplayNameRow(req.user!.uid, displayName);
+      return res.json({ profile });
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to update display name.');
+    }
+  });
+
+  app.delete('/api/db/account', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      await deleteUserCascade(req.user!.uid);
+      return res.json({ ok: true });
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to delete user records.');
+    }
+  });
+
+  app.put('/api/db/preferences', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const prefs = { ...DEFAULT_PREFERENCES, ...(req.body || {}) } as UserPreferences;
+      const saved = await upsertPreferencesRow(req.user!.uid, prefs);
+      return res.json(saved);
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to save preferences.');
+    }
+  });
+
+  app.post('/api/db/analyses', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const report = req.body as ProductReport;
+      if (!report || !report.product) {
+        return res.status(400).json({ error: 'Valid analysis payload is required.' });
+      }
+      const saved = await upsertAnalysisRow(req.user!.uid, report);
+      return res.json(saved);
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to save analysis.');
+    }
+  });
+
+  app.patch('/api/db/analyses/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      await updateAnalysisRow(req.user!.uid, String(req.params.id), {
+        title: typeof req.body?.title === 'string' ? req.body.title : undefined,
+        notes: typeof req.body?.notes === 'string' ? req.body.notes : undefined,
+      });
+      return res.json({ ok: true });
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to update analysis.');
+    }
+  });
+
+  app.delete('/api/db/analyses/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      await deleteAnalysisRow(req.user!.uid, String(req.params.id));
+      return res.json({ ok: true });
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to delete analysis.');
+    }
+  });
+
+  app.post('/api/db/analyses/bulk-delete', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const ids = Array.isArray(req.body?.ids)
+        ? req.body.ids.filter((x: unknown): x is string => typeof x === 'string')
+        : [];
+      await deleteAnalysesBulkRows(req.user!.uid, ids);
+      return res.json({ ok: true });
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to delete selected analyses.');
+    }
+  });
+
+  app.post('/api/db/products', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const saved = await upsertSavedProductRow(req.user!.uid, req.body || {});
+      return res.json(saved);
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to save product.');
+    }
+  });
+
+  app.patch('/api/db/products/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      await updateSavedProductRow(req.user!.uid, String(req.params.id), req.body || {});
+      return res.json({ ok: true });
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to update product.');
+    }
+  });
+
+  app.delete('/api/db/products/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      await deleteSavedProductRow(req.user!.uid, String(req.params.id));
+      return res.json({ ok: true });
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to delete product.');
+    }
+  });
+
+  app.post('/api/db/comparisons', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const saved = await insertComparisonRow(req.user!.uid, req.body);
+      return res.json(saved);
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to save comparison.');
+    }
+  });
+
+  app.patch('/api/db/comparisons/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      await renameComparisonRow(
+        req.user!.uid,
+        String(req.params.id),
+        typeof req.body?.title === 'string' ? req.body.title : ''
+      );
+      return res.json({ ok: true });
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to rename comparison.');
+    }
+  });
+
+  app.delete('/api/db/comparisons/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      await deleteComparisonRow(req.user!.uid, String(req.params.id));
+      return res.json({ ok: true });
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to delete comparison.');
+    }
+  });
+
+  app.post('/api/db/favorites', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const saved = await upsertFavoriteRow(req.user!.uid, req.body);
+      return res.json(saved);
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to save favorite.');
+    }
+  });
+
+  app.delete('/api/db/favorites/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      await deleteFavoriteRow(req.user!.uid, String(req.params.id));
+      return res.json({ ok: true });
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to delete favorite.');
+    }
+  });
+
+  app.post('/api/db/activity', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const saved = await insertActivityRow(req.user!.uid, req.body);
+      return res.json(saved);
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to record activity.');
+    }
+  });
+
+  app.post('/api/db/notifications', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const saved = await insertNotificationRow(req.user!.uid, req.body);
+      return res.json(saved);
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to create notification.');
+    }
+  });
+
+  app.post(
+    '/api/db/notifications/mark-all-read',
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        await markAllNotificationsReadRows(req.user!.uid);
+        return res.json({ ok: true });
+      } catch (err) {
+        return sendDbError(res, err, 'Failed to mark notifications read.');
+      }
+    }
+  );
+
+  app.patch(
+    '/api/db/notifications/:id/read',
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        await markNotificationReadRow(req.user!.uid, String(req.params.id));
+        return res.json({ ok: true });
+      } catch (err) {
+        return sendDbError(res, err, 'Failed to update notification.');
+      }
+    }
+  );
+
+  app.delete(
+    '/api/db/notifications/:id',
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        await deleteNotificationRow(req.user!.uid, String(req.params.id));
+        return res.json({ ok: true });
+      } catch (err) {
+        return sendDbError(res, err, 'Failed to delete notification.');
+      }
+    }
+  );
+
+  app.get('/api/db/export', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const snapshot = await getWorkspaceSnapshot(req.user!.uid);
+      return res.json({
+        exportedAt: new Date().toISOString(),
+        ...snapshot,
+      });
+    } catch (err) {
+      return sendDbError(res, err, 'Failed to export account data.');
     }
   });
 

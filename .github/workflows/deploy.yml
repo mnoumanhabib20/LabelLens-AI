@@ -30,12 +30,7 @@ jobs:
           node-version: "22"
 
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --legacy-peer-deps --no-audit --no-fund
-          else
-            npm install --legacy-peer-deps --no-audit --no-fund
-          fi
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Resolve GitHub Pages base path
         id: pages_config
@@ -51,7 +46,7 @@ jobs:
       - name: Type-check application
         run: npm run lint
 
-      - name: Run unit and security rules tests
+      - name: Run unit tests
         run: npx --no-install tsx --test src/utils/labellensLogic.test.ts src/utils/insightsLogic.test.ts firestore.rules.test.ts
 
       - name: Build production bundle for GitHub Pages
@@ -66,8 +61,9 @@ jobs:
           VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID || '' }}
         run: npm run build
 
-      - name: Prepare SPA routing fallback & Jekyll bypass
+      - name: Verify built output & prepare SPA fallback
         run: |
+          test -f dist/index.html
           cp dist/index.html dist/404.html
           touch dist/.nojekyll
 

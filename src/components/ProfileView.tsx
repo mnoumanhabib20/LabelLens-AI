@@ -1,7 +1,28 @@
 import { useEffect, useState } from 'react';
-import { Download, LogIn, LogOut, ShieldAlert, Trash2, UserCircle2 } from 'lucide-react';
+import {
+  CheckCircle2,
+  Download,
+  Eye,
+  EyeOff,
+  KeyRound,
+  LogIn,
+  LogOut,
+  RefreshCw,
+  ShieldAlert,
+  Trash2,
+  UserCircle2,
+  XCircle,
+} from 'lucide-react';
 import { isFirebaseConfigured } from '../firebase';
 import type { UserProfile } from '../types/labellens';
+import { testApiConnection } from '../utils/api';
+import {
+  type ApiProviderFormat,
+  type CustomApiConfig,
+  loadCustomApiConfig,
+  resetCustomApiConfig,
+  saveCustomApiConfig,
+} from '../utils/customApiConfig';
 
 interface ProfileViewProps {
   userProfile: UserProfile | null;
@@ -11,6 +32,312 @@ interface ProfileViewProps {
   onSignOut: () => Promise<void> | void;
   onDeleteAccount: () => Promise<void> | void;
   onSignIn: () => Promise<void> | void;
+}
+
+const PROVIDER_PRESETS: Array<{
+  label: string;
+  providerUrl: string;
+  model: string;
+  providerFormat: ApiProviderFormat;
+}> = [
+  {
+    label: 'Google Gemini',
+    providerUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    model: 'gemini-3.1-flash-lite',
+    providerFormat: 'gemini',
+  },
+  {
+    label: 'OpenAI',
+    providerUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    providerFormat: 'openai',
+  },
+  {
+    label: 'OpenRouter',
+    providerUrl: 'https://openrouter.ai/api/v1',
+    model: 'google/gemini-2.5-flash',
+    providerFormat: 'openai',
+  },
+  {
+    label: 'Groq',
+    providerUrl: 'https://api.groq.com/openai/v1',
+    model: 'llama-3.3-70b-versatile',
+    providerFormat: 'openai',
+  },
+];
+
+function ApiProviderSection() {
+  const [apiConfig, setApiConfig] = useState<CustomApiConfig>(() => loadCustomApiConfig());
+  const [showKey, setShowKey] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  const updateConfig = (patch: Partial<CustomApiConfig>) => {
+    setApiConfig((prev) => ({ ...prev, ...patch }));
+    setSavedNotice(null);
+    setTestResult(null);
+  };
+
+  const handleSave = () => {
+    const saved = saveCustomApiConfig(apiConfig);
+    setApiConfig(saved);
+    setSavedNotice(
+      saved.mode === 'custom'
+        ? 'Custom AI Provider URL and API Key saved in your browser.'
+        : 'Saved default LabelLens API configuration.'
+    );
+  };
+
+  const handleTest = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const saved = saveCustomApiConfig(apiConfig);
+      setApiConfig(saved);
+      const res = await testApiConnection(saved);
+      setTestResult(res);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleReset = () => {
+    const def = resetCustomApiConfig();
+    setApiConfig(def);
+    setTestResult(null);
+    setSavedNotice('Reset to default LabelLens AI configuration.');
+  };
+
+  return (
+    <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5 shadow-xs">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+            <KeyRound className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+          </div>
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              AI Provider &amp; Custom API Configuration
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Use the built-in LabelLens Gemini backend or connect your own AI Provider URL and API Key (stored privately in your browser).
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Mode Switcher */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <button
+          type="button"
+          onClick={() => updateConfig({ mode: 'default' })}
+          className={`text-left rounded-lg border p-3.5 transition-colors ${
+            apiConfig.mode === 'default'
+              ? 'border-emerald-600 bg-emerald-50/70'
+              : 'border-slate-200 bg-slate-50 hover:bg-slate-100/70'
+          }`}
+        >
+          <p className="text-xs font-semibold text-slate-900">Default LabelLens Server API</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Uses the configured backend server &amp; Gemini integration automatically.
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => updateConfig({ mode: 'custom' })}
+          className={`text-left rounded-lg border p-3.5 transition-colors ${
+            apiConfig.mode === 'custom'
+              ? 'border-emerald-600 bg-emerald-50/70'
+              : 'border-slate-200 bg-slate-50 hover:bg-slate-100/70'
+          }`}
+        >
+          <p className="text-xs font-semibold text-slate-900">Custom Provider URL &amp; API Key</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Connect Gemini, OpenAI, OpenRouter, Groq, or any OpenAI-compatible endpoint directly.
+          </p>
+        </button>
+      </div>
+
+      {apiConfig.mode === 'custom' && (
+        <div className="space-y-4 pt-2 border-t border-slate-200">
+          <div className="space-y-1.5">
+            <span className="block text-[11px] font-medium text-slate-600">Quick Presets</span>
+            <div className="flex flex-wrap gap-2">
+              {PROVIDER_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() =>
+                    updateConfig({
+                      providerUrl: preset.providerUrl,
+                      model: preset.model,
+                      providerFormat: preset.providerFormat,
+                    })
+                  }
+                  className="h-7 px-2.5 rounded-md bg-slate-100 hover:bg-slate-200 text-[11px] font-medium text-slate-700 transition-colors"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5 sm:col-span-2">
+              <label htmlFor="custom-provider-url" className="block text-xs font-medium text-slate-700">
+                Provider URL
+              </label>
+              <input
+                id="custom-provider-url"
+                type="url"
+                value={apiConfig.providerUrl}
+                onChange={(e) => updateConfig({ providerUrl: e.target.value })}
+                placeholder="https://generativelanguage.googleapis.com/v1beta"
+                className="w-full h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-600 focus:bg-white"
+              />
+            </div>
+
+            <div className="space-y-1.5 sm:col-span-2">
+              <label htmlFor="custom-api-key" className="block text-xs font-medium text-slate-700">
+                API Key
+              </label>
+              <div className="relative">
+                <input
+                  id="custom-api-key"
+                  type={showKey ? 'text' : 'password'}
+                  value={apiConfig.apiKey}
+                  onChange={(e) => updateConfig({ apiKey: e.target.value })}
+                  placeholder="Enter your provider API key"
+                  autoComplete="off"
+                  className="w-full h-10 pl-3 pr-10 rounded-lg bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-600 focus:bg-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowKey((s) => !s)}
+                  aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  {showKey ? (
+                    <EyeOff className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Stored only in your browser&apos;s local storage and never saved to shared databases.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="custom-api-format" className="block text-xs font-medium text-slate-700">
+                Endpoint Format
+              </label>
+              <select
+                id="custom-api-format"
+                value={apiConfig.providerFormat}
+                onChange={(e) =>
+                  updateConfig({ providerFormat: e.target.value as ApiProviderFormat })
+                }
+                className="w-full h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-600 focus:bg-white"
+              >
+                <option value="auto">Auto-detect from URL</option>
+                <option value="gemini">Google Gemini REST</option>
+                <option value="openai">OpenAI-Compatible (/chat/completions)</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="custom-model-name" className="block text-xs font-medium text-slate-700">
+                Model Name
+              </label>
+              <input
+                id="custom-model-name"
+                type="text"
+                value={apiConfig.model}
+                onChange={(e) => updateConfig({ model: e.target.value })}
+                placeholder="gemini-3.1-flash-lite or gpt-4o-mini"
+                className="w-full h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-600 focus:bg-white"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Optional Hosted Backend URL override for GitHub Pages deployments */}
+      <div className="pt-2 border-t border-slate-200 space-y-1.5">
+        <label htmlFor="backend-base-url" className="block text-xs font-medium text-slate-700">
+          Hosted Backend URL (Optional — for GitHub Pages cloud sync)
+        </label>
+        <input
+          id="backend-base-url"
+          type="url"
+          value={apiConfig.backendBaseUrl}
+          onChange={(e) => updateConfig({ backendBaseUrl: e.target.value })}
+          placeholder="Leave blank when running on same host, or enter https://your-backend.run.app"
+          className="w-full h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-600 focus:bg-white"
+        />
+      </div>
+
+      {savedNotice && (
+        <div
+          role="status"
+          className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 flex items-center gap-2"
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{savedNotice}</span>
+        </div>
+      )}
+
+      {testResult && (
+        <div
+          role="status"
+          className={`text-xs border rounded-lg px-3 py-2 flex items-center gap-2 ${
+            testResult.ok
+              ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+              : 'text-rose-800 bg-rose-50 border-rose-200'
+          }`}
+        >
+          {testResult.ok ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+          ) : (
+            <XCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          )}
+          <span>{testResult.message}</span>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2.5 pt-1">
+        <button
+          type="button"
+          onClick={handleSave}
+          className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+        >
+          Save API Settings
+        </button>
+
+        <button
+          type="button"
+          disabled={testing}
+          onClick={() => void handleTest()}
+          className="h-9 px-4 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${testing ? 'animate-spin' : ''}`} aria-hidden="true" />
+          <span>{testing ? 'Testing...' : 'Test Connection'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleReset}
+          className="h-9 px-3 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-xs font-medium text-slate-600"
+        >
+          Reset Defaults
+        </button>
+      </div>
+    </section>
+  );
 }
 
 export function ProfileView({
@@ -34,13 +361,13 @@ export function ProfileView({
 
   if (isGuestPreview || !userProfile) {
     return (
-      <div className="space-y-6 max-w-2xl">
+      <div className="space-y-6 max-w-3xl">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-            Profile &amp; Account
+            Profile, Account &amp; API
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            You are currently using Sample Preview mode with browser-local storage.
+            Configure your AI provider settings or sign in with Google to sync your workspace across devices.
           </p>
         </div>
 
@@ -49,12 +376,12 @@ export function ProfileView({
             <UserCircle2 className="w-10 h-10 text-slate-400" aria-hidden="true" />
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900">
-                Guest Preview Session
+                Sample Preview Session
               </h2>
               <p className="text-xs text-slate-500">
                 {isFirebaseConfigured
                   ? 'Sign in with Google to unlock cloud sync, saved products, and cross-device history.'
-                  : 'Cloud authentication is not configured in this static preview deployment.'}
+                  : 'Cloud authentication is not configured in this deployment.'}
               </p>
             </div>
           </div>
@@ -70,6 +397,8 @@ export function ProfileView({
             </button>
           )}
         </div>
+
+        <ApiProviderSection />
       </div>
     );
   }
@@ -78,10 +407,10 @@ export function ProfileView({
     <div className="space-y-6 max-w-3xl">
       <div>
         <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-          Profile &amp; Account
+          Profile, Account &amp; API
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Manage your account identity, export your LabelLens records, or sign out.
+          Manage your Google account identity, configure custom AI providers, export records, or sign out.
         </p>
       </div>
 
@@ -134,6 +463,8 @@ export function ProfileView({
           </div>
         </div>
       </section>
+
+      <ApiProviderSection />
 
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 shadow-xs">
         <h2 className="font-display text-base font-semibold text-slate-900">

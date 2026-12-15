@@ -55,8 +55,8 @@ export async function processImageFile(
     reader.readAsDataURL(file);
   });
 
-  // Resize large camera photos locally (max 1280px JPEG) for instant upload & fast AI processing
-  const optimizedDataUrl = await resizeImageDataUrl(rawDataUrl, 1280, 0.84);
+  // Resize large camera photos locally (max 960px JPEG) for instant upload & fast AI processing
+  const optimizedDataUrl = await resizeImageDataUrl(rawDataUrl, 960, 0.78);
   const mimeMatch = optimizedDataUrl.match(/^data:([^;]+);base64,(.+)$/);
   const mimeType = mimeMatch?.[1] || 'image/jpeg';
   const base64 = mimeMatch?.[2] || '';

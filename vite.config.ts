@@ -4,9 +4,23 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+function resolveBasePath(): string {
+  if (process.env.VITE_BASE_PATH) {
+    return process.env.VITE_BASE_PATH;
+  }
+  const repoSlug = process.env.GITHUB_REPOSITORY?.split('/')[1];
+  const ownerRepo = process.env.GITHUB_REPOSITORY_OWNER
+    ? `${process.env.GITHUB_REPOSITORY_OWNER}.github.io`
+    : '';
+  if (process.env.GITHUB_ACTIONS === 'true' && repoSlug) {
+    return repoSlug === ownerRepo ? '/' : `/${repoSlug}/`;
+  }
+  return '/';
+}
+
 export default defineConfig(() => {
   return {
-    base: process.env.VITE_BASE_PATH || '/',
+    base: resolveBasePath(),
     plugins: [
       react(),
       tailwindcss(),

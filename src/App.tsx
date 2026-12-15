@@ -24,7 +24,6 @@ import { SAMPLE_REPORTS } from './data/samples';
 import { auth, isFirebaseConfigured } from './firebase';
 import {
   deleteAccountWithCleanup,
-  ensureUserProfileDocument,
   signInWithGoogle,
   signOutUser,
   updateUserDisplayName,
@@ -38,14 +37,7 @@ import {
   deleteNotification,
   deleteSavedProduct,
   exportAllUserAccountData,
-  fetchAnalysesPage,
-  fetchComparisonsPage,
-  fetchDashboardCounts,
-  fetchFavorites,
-  fetchNotifications,
-  fetchRecentActivity,
-  fetchSavedProducts,
-  fetchUserPreferences,
+  fetchCloudWorkspace,
   markAllNotificationsRead,
   markNotificationRead,
   recordActivity,
@@ -83,7 +75,6 @@ import {
   removeReportFromHistory,
   savePreferences,
 } from './utils/storage';
-import type { QueryDocumentSnapshot } from 'firebase/firestore';
 
 function WorkspaceApp() {
   // Authentication state
@@ -108,9 +99,6 @@ function WorkspaceApp() {
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [preferences, setPreferences] = useState<UserPreferences>(() => loadPreferences());
   const [analyses, setAnalyses] = useState<ProductReport[]>(() => loadHistory());
-  const [analysesCursor, setAnalysesCursor] = useState<QueryDocumentSnapshot | null>(null);
-  const [hasMoreAnalyses, setHasMoreAnalyses] = useState(false);
-  const [loadingMoreAnalyses, setLoadingMoreAnalyses] = useState(false);
 
   const [comparisons, setComparisons] = useState<ComparisonRecord[]>([]);
   const [savedProducts, setSavedProducts] = useState<SavedProduct[]>([]);
@@ -173,40 +161,27 @@ function WorkspaceApp() {
 
   async function loadUserWorkspace(user: User) {
     try {
-      const profile = await ensureUserProfileDocument(user);
-      setUserProfile(profile);
+      const fallbackProfile: UserProfile = {
+        uid: user.uid,
+        displayName: user.displayName || user.email?.split('@')[0] || 'LabelLens Member',
+        email: user.email || '',
+        photoURL: user.photoURL || '',
+        providerId: user.providerData?.[0]?.providerId || 'google.com',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
 
-      const [
-        cloudPrefs,
-        analysesPage,
-        compPage,
-        productsList,
-        favsList,
-        actList,
-        notifList,
-        counts,
-      ] = await Promise.all([
-        fetchUserPreferences(user.uid),
-        fetchAnalysesPage(user.uid, 20),
-        fetchComparisonsPage(user.uid, 20),
-        fetchSavedProducts(user.uid, 60),
-        fetchFavorites(user.uid, 80),
-        fetchRecentActivity(user.uid, 20),
-        fetchNotifications(user.uid, 30),
-        fetchDashboardCounts(user.uid),
-      ]);
-
-      setPreferences(cloudPrefs);
-      savePreferences(cloudPrefs);
-      setAnalyses(analysesPage.items);
-      setAnalysesCursor(analysesPage.lastDoc);
-      setHasMoreAnalyses(analysesPage.hasMore);
-      setComparisons(compPage.items);
-      setSavedProducts(productsList);
-      setFavorites(favsList);
-      setActivity(actList);
-      setNotifications(notifList);
-      setDashboardCounts(counts);
+      const snapshot = await fetchCloudWorkspace(fallbackProfile);
+      setUserProfile(snapshot.profile);
+      setPreferences(snapshot.preferences);
+      savePreferences(snapshot.preferences);
+      setAnalyses(snapshot.analyses);
+      setComparisons(snapshot.comparisons);
+      setSavedProducts(snapshot.savedProducts);
+      setFavorites(snapshot.favorites);
+      setActivity(snapshot.activity);
+      setNotifications(snapshot.notifications);
+      setDashboardCounts(snapshot.counts);
     } catch (err) {
       console.error('Error loading user workspace:', err);
       setToastMessage('Signed in, though some cloud workspace records could not be loaded.');
@@ -861,20 +836,9 @@ function WorkspaceApp() {
                 <HistoryView
                   history={analyses}
                   isGuestPreview={isGuestPreview}
-                  hasMoreCloud={hasMoreAnalyses}
-                  loadingMore={loadingMoreAnalyses}
-                  onLoadMoreCloud={async () => {
-                    if (!firebaseUser || !analysesCursor) return;
-                    setLoadingMoreAnalyses(true);
-                    try {
-                      const next = await fetchAnalysesPage(firebaseUser.uid, 20, analysesCursor);
-                      setAnalyses((prev) => [...prev, ...next.items]);
-                      setAnalysesCursor(next.lastDoc);
-                      setHasMoreAnalyses(next.hasMore);
-                    } finally {
-                      setLoadingMoreAnalyses(false);
-                    }
-                  }}
+                  hasMoreCloud={false}
+                  loadingMore={false}
+                  onLoadMoreCloud={async () => {}}
                   onOpenReport={(rep) => {
                     setActiveReport(rep);
                     setActiveView('analyze');
