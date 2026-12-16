@@ -16,8 +16,9 @@ import type {
   SavedProduct,
   UserPreferences,
 } from '../types/labellens';
-import { askLabelLensAssistant } from '../utils/api';
+import { askLabelLensAssistant, isStaticHostApiError } from '../utils/api';
 import { retrieveRelevantUserRecords } from '../utils/assistantRetrieval';
+import { QuickApiConnectCard } from './QuickApiConnectCard';
 
 interface AskAssistantViewProps {
   analyses: ProductReport[];
@@ -28,6 +29,7 @@ interface AskAssistantViewProps {
   isGuestPreview: boolean;
   onOpenReport: (report: ProductReport) => void;
   onGoToAnalyze: () => void;
+  onOpenProfileApi?: () => void;
 }
 
 const EXAMPLE_QUESTIONS = [
@@ -45,10 +47,12 @@ export function AskAssistantView({
   isGuestPreview,
   onOpenReport,
   onGoToAnalyze,
+  onOpenProfileApi,
 }: AskAssistantViewProps) {
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isApiConfigError, setIsApiConfigError] = useState(false);
   const [response, setResponse] = useState<AskAssistantResponse | null>(null);
 
   const hasRecords =
@@ -63,6 +67,7 @@ export function AskAssistantView({
     setQuestion(clean);
     setLoading(true);
     setError(null);
+    setIsApiConfigError(false);
 
     try {
       const relevantRecords = retrieveRelevantUserRecords({
@@ -80,6 +85,7 @@ export function AskAssistantView({
       });
       setResponse(result);
     } catch (err) {
+      setIsApiConfigError(isStaticHostApiError(err));
       setError(
         err instanceof Error
           ? err.message
@@ -178,12 +184,18 @@ export function AskAssistantView({
       </form>
 
       {error && (
-        <div
-          role="alert"
-          className="bg-rose-50 border border-rose-200 rounded-xl p-4 flex items-start gap-3 text-xs text-rose-800"
-        >
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-          <span>{error}</span>
+        <div role="alert" className="space-y-3">
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3 text-xs text-slate-800">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+          {isApiConfigError && (
+            <QuickApiConnectCard
+              actionLabel="Save Key & Ask Again"
+              onConnected={() => void handleAsk(question)}
+              onOpenProfile={onOpenProfileApi}
+            />
+          )}
         </div>
       )}
 

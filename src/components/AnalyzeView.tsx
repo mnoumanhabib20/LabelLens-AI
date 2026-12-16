@@ -11,12 +11,19 @@ import type {
 import {
   analyzeProductLabel,
   extractLabelFromImages,
+  isStaticHostApiError,
   quickAnalyzeLabel,
 } from '../utils/api';
+import {
+  API_CONFIG_CHANGED_EVENT,
+  hasSavedCustomCredentials,
+  isStaticHostWithoutBackend,
+} from '../utils/customApiConfig';
 import type { ProcessedImage } from '../utils/image';
 import { parseManualIngredientList } from '../utils/labellensLogic';
 import { AnalysisProgress } from './AnalysisProgress';
 import { ProductReportView } from './ProductReportView';
+import { QuickApiConnectCard } from './QuickApiConnectCard';
 import { UploadZone, type InputMode } from './UploadZone';
 
 interface AnalyzeViewProps {
@@ -60,6 +67,7 @@ interface AnalyzeViewProps {
   onClearReport: () => void;
   onExplainIngredient: (ingredientName: string, productContext: string) => void;
   onCompareProduct: (report: ProductReport) => void;
+  onOpenProfileApi?: () => void;
   pendingExtractionTrigger: number;
 }
 
@@ -94,6 +102,7 @@ export function AnalyzeView({
   onClearReport,
   onExplainIngredient,
   onCompareProduct,
+  onOpenProfileApi,
   pendingExtractionTrigger,
 }: AnalyzeViewProps) {
   const [phase, setPhase] = useState<'input' | 'extracting' | 'review' | 'analyzing' | 'error'>(
@@ -106,7 +115,20 @@ export function AnalyzeView({
   const [editableCategory, setEditableCategory] = useState<string>('Skincare & Cosmetics');
   const [editableIngredientsText, setEditableIngredientsText] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isApiConfigError, setIsApiConfigError] = useState(false);
+  const [showInlineConnect, setShowInlineConnect] = useState(false);
+  const [needsApiSetup, setNeedsApiSetup] = useState(
+    () => isStaticHostWithoutBackend() && !hasSavedCustomCredentials()
+  );
   const lastTriggerRef = useRef(0);
+
+  useEffect(() => {
+    const syncConfig = () => {
+      setNeedsApiSetup(isStaticHostWithoutBackend() && !hasSavedCustomCredentials());
+    };
+    window.addEventListener(API_CONFIG_CHANGED_EVENT, syncConfig);
+    return () => window.removeEventListener(API_CONFIG_CHANGED_EVENT, syncConfig);
+  }, []);
 
   useEffect(() => {
     if (pendingExtractionTrigger > lastTriggerRef.current) {
@@ -117,6 +139,7 @@ export function AnalyzeView({
 
   async function handleStartExtractionOrManual() {
     setErrorMessage(null);
+    setIsApiConfigError(false);
     onClearReport();
 
     const imagePayloads = selectedImages.map((img) => ({
@@ -153,6 +176,7 @@ export function AnalyzeView({
           );
           setPhase('input');
         } catch (err) {
+          setIsApiConfigError(isStaticHostApiError(err));
           setErrorMessage(
             err instanceof Error
               ? err.message
@@ -176,6 +200,7 @@ export function AnalyzeView({
         );
         setPhase('review');
       } catch (err) {
+        setIsApiConfigError(isStaticHostApiError(err));
         setErrorMessage(
           err instanceof Error
             ? err.message
@@ -214,6 +239,7 @@ export function AnalyzeView({
         );
         setPhase('input');
       } catch (err) {
+        setIsApiConfigError(isStaticHostApiError(err));
         setErrorMessage(
           err instanceof Error
             ? err.message
@@ -268,6 +294,7 @@ export function AnalyzeView({
       );
       setPhase('input');
     } catch (err) {
+      setIsApiConfigError(isStaticHostApiError(err));
       setErrorMessage(
         err instanceof Error ? err.message : 'Unable to complete the product report.'
       );
@@ -311,6 +338,7 @@ export function AnalyzeView({
       );
       setPhase('input');
     } catch (err) {
+      setIsApiConfigError(isStaticHostApiError(err));
       setErrorMessage(err instanceof Error ? err.message : 'Re-analysis failed.');
       setPhase('error');
     }
@@ -511,42 +539,95 @@ export function AnalyzeView({
             <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
             <div className="space-y-1">
               <h2 className="font-display text-sm font-semibold text-slate-900">
-                Analysis Could Not Be Completed
+                {isApiConfigError ? 'Connect Your AI API Key to Analyze' : 'Analysis Could Not Be Completed'}
               </h2>
               <p className="text-xs text-slate-700 leading-relaxed">{errorMessage}</p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 pl-8">
-            <button
-              type="button"
-              onClick={() => void handleStartExtractionOrManual()}
-              className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5"
-            >
-              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Retry Analysis</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onModeChange('manual');
-                setPhase('input');
+          {isApiConfigError ? (
+            <div className="space-y-3">
+              <QuickApiConnectCard
+                actionLabel="Save Key & Analyze Now"
+                onConnected={() => {
+                  setNeedsApiSetup(false);
+                  void handleStartExtractionOrManual();
+                }}
+                onOpenProfile={onOpenProfileApi}
+              />
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPhase('input');
+                    onReportGenerated(SAMPLE_REPORTS[0], []);
+                  }}
+                  className="text-xs font-semibold text-emerald-700 hover:text-emerald-800"
+                >
+                  Explore Sample Report Instead
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3 pl-8">
+              <button
+                type="button"
+                onClick={() => void handleStartExtractionOrManual()}
+                className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Retry Analysis</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onModeChange('manual');
+                  setPhase('input');
+                }}
+                className="h-9 px-4 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700"
+              >
+                Switch to Manual Entry
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPhase('input');
+                  onReportGenerated(SAMPLE_REPORTS[0], []);
+                }}
+                className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 px-2"
+              >
+                Explore Sample Report Instead
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {phase === 'input' && needsApiSetup && (
+        <div className="space-y-3">
+          {!showInlineConnect ? (
+            <div className="bg-slate-100/80 border border-slate-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
+              <span>
+                Static GitHub Pages hosting requires a Hosted Backend URL or your own AI API key.
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowInlineConnect(true)}
+                className="font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
+              >
+                Connect AI Key
+              </button>
+            </div>
+          ) : (
+            <QuickApiConnectCard
+              actionLabel="Save Key for Instant Scanning"
+              onConnected={() => {
+                setNeedsApiSetup(false);
+                setShowInlineConnect(false);
               }}
-              className="h-9 px-4 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700"
-            >
-              Switch to Manual Entry
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPhase('input');
-                onReportGenerated(SAMPLE_REPORTS[0], []);
-              }}
-              className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 px-2"
-            >
-              Explore Sample Report Instead
-            </button>
-          </div>
+              onOpenProfile={onOpenProfileApi}
+            />
+          )}
         </div>
       )}
 

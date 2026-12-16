@@ -47,7 +47,7 @@ jobs:
         run: npm run lint
 
       - name: Run unit tests
-        run: npx --no-install tsx --test src/utils/labellensLogic.test.ts src/utils/insightsLogic.test.ts firestore.rules.test.ts
+        run: npx --no-install tsx --test src/utils/labellensLogic.test.ts src/utils/insightsLogic.test.ts src/utils/api.test.ts firestore.rules.test.ts
 
       - name: Build production bundle for GitHub Pages
         env:

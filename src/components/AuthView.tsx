@@ -1,6 +1,17 @@
-import { ArrowRight, CheckCircle2, LogIn, ScanLine, ShieldCheck, Sparkles } from 'lucide-react';
+import { useState } from 'react';
+import {
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  LogIn,
+  ScanLine,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
 import { SAMPLE_REPORTS } from '../data/samples';
-import { isFirebaseConfigured } from '../firebase';
+import { firebaseProjectId, isFirebaseConfigured } from '../firebase';
 import type { ProductReport } from '../types/labellens';
 
 interface AuthViewProps {
@@ -16,6 +27,14 @@ export function AuthView({
   onGoogleSignIn,
   onEnterSamplePreview,
 }: AuthViewProps) {
+  const [copiedDomain, setCopiedDomain] = useState(false);
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isUnauthorizedDomain = Boolean(
+    authError && (authError.includes('not authorized') || authError.includes('unauthorized-domain'))
+  );
+  const firebaseAuthSettingsUrl = firebaseProjectId
+    ? `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/settings`
+    : 'https://console.firebase.google.com/';
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col justify-center py-10 px-4 sm:px-6 lg:px-8">
       <div className="max-w-5xl w-full mx-auto space-y-10">
@@ -66,9 +85,39 @@ export function AuthView({
               {authError && (
                 <div
                   role="alert"
-                  className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-3"
+                  className="text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-lg p-3.5 space-y-2.5"
                 >
-                  {authError}
+                  <p className="leading-relaxed">{authError}</p>
+                  {isUnauthorizedDomain && currentHost && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(currentHost);
+                          setCopiedDomain(true);
+                          window.setTimeout(() => setCopiedDomain(false), 2000);
+                        }}
+                        className="h-7 px-2.5 rounded-md bg-white border border-rose-200 hover:bg-rose-100/60 text-[11px] font-semibold text-rose-800 inline-flex items-center gap-1.5"
+                      >
+                        {copiedDomain ? (
+                          <Check className="w-3 h-3" aria-hidden="true" />
+                        ) : (
+                          <Copy className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        <span>{copiedDomain ? 'Copied!' : `Copy "${currentHost}"`}</span>
+                      </button>
+
+                      <a
+                        href={firebaseAuthSettingsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="h-7 px-2.5 rounded-md bg-rose-700 hover:bg-rose-800 text-[11px] font-semibold text-white inline-flex items-center gap-1.5"
+                      >
+                        <span>Open Firebase Authorized Domains</span>
+                        <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                      </a>
+                    </div>
+                  )}
                 </div>
               )}
 

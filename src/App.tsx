@@ -718,6 +718,7 @@ function WorkspaceApp() {
                     }
                     setActiveView('compare');
                   }}
+                  onOpenProfileApi={() => setActiveView('profile')}
                   pendingExtractionTrigger={extractionTrigger}
                 />
               )}
@@ -783,6 +784,7 @@ function WorkspaceApp() {
                     setActiveReport(null);
                     setActiveView('analyze');
                   }}
+                  onOpenProfileApi={() => setActiveView('profile')}
                 />
               )}
 
@@ -1071,6 +1073,7 @@ function WorkspaceApp() {
         canSaveIngredient={!isGuestPreview && Boolean(firebaseUser)}
         savedIngredientKeys={savedIngredientKeys}
         onSaveIngredient={(lookup) => void handleSaveLookupIngredient(lookup)}
+        onOpenProfileApi={() => setActiveView('profile')}
         onClose={() => setSearchOpen(false)}
       />
 

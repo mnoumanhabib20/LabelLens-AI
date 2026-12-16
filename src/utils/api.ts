@@ -10,6 +10,8 @@ import type {
 import {
   detectProviderFormat,
   hasCustomAiProvider,
+  hasSavedCustomCredentials,
+  isStaticHostWithoutBackend,
   loadCustomApiConfig,
   resolveBackendBaseUrl,
   type CustomApiConfig,
@@ -35,8 +37,71 @@ export interface RetrievedUserRecord {
   summary: string;
 }
 
+export class StaticHostApiConfigError extends Error {
+  readonly code = 'STATIC_HOST_NO_AI';
+
+  constructor(
+    message = 'Connect your AI API key once (e.g. Google Gemini, OpenAI, OpenRouter, or Groq) to run live label analysis directly from GitHub Pages.'
+  ) {
+    super(message);
+    this.name = 'StaticHostApiConfigError';
+  }
+}
+
+export function isStaticHostApiError(err: unknown): boolean {
+  if (err instanceof StaticHostApiConfigError) return true;
+  if (err && typeof err === 'object' && (err as { code?: string }).code === 'STATIC_HOST_NO_AI') {
+    return true;
+  }
+  if (err instanceof Error) {
+    return (
+      err.message.includes('Custom Provider URL & API Key') ||
+      err.message.includes('Connect your AI API key once') ||
+      err.message.includes('VITE_API_BASE_URL')
+    );
+  }
+  return false;
+}
+
 function apiUrl(path: string): string {
   return `${resolveBackendBaseUrl()}${path}`;
+}
+
+function shouldUseCustomProvider(): boolean {
+  const cfg = loadCustomApiConfig();
+  if (hasCustomAiProvider(cfg)) return true;
+  if (isStaticHostWithoutBackend() && hasSavedCustomCredentials(cfg)) return true;
+  return false;
+}
+
+function assertAiExecutionAvailable(): void {
+  if (!shouldUseCustomProvider() && isStaticHostWithoutBackend()) {
+    throw new StaticHostApiConfigError();
+  }
+}
+
+export async function checkBuiltInServerHealth(
+  overrideBackendUrl?: string
+): Promise<{ ok: boolean; geminiConfigured: boolean; isStaticHost: boolean }> {
+  const baseUrl = (overrideBackendUrl ?? resolveBackendBaseUrl()).replace(/\/+$/, '');
+  const staticWithoutBackend = !baseUrl && isStaticHostWithoutBackend();
+  if (staticWithoutBackend) {
+    return { ok: false, geminiConfigured: false, isStaticHost: true };
+  }
+  try {
+    const res = await fetch(`${baseUrl}/api/health`);
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      geminiConfigured?: boolean;
+    } | null;
+    return {
+      ok: Boolean(res.ok && data?.ok),
+      geminiConfigured: Boolean(res.ok && data?.ok && data?.geminiConfigured),
+      isStaticHost: false,
+    };
+  } catch {
+    return { ok: false, geminiConfigured: false, isStaticHost: staticWithoutBackend };
+  }
 }
 
 async function postJson<T>(url: string, body: unknown, timeoutMs = 90000): Promise<T> {
@@ -60,14 +125,9 @@ async function postJson<T>(url: string, body: unknown, timeoutMs = 90000): Promi
       try {
         data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
       } catch {
-        const isStaticHost =
-          typeof window !== 'undefined' &&
-          (window.location.hostname.endsWith('github.io') ||
-            window.location.hostname.endsWith('pages.dev'));
-        if (isStaticHost && !resolveBackendBaseUrl()) {
-          throw new Error(
-            'Live AI scanning on static hosting requires adding your Custom Provider URL & API Key in Profile, or configuring VITE_API_BASE_URL.'
-          );
+        const looksLikeHtml = text.trim().startsWith('<');
+        if ((looksLikeHtml || isStaticHostWithoutBackend()) && !resolveBackendBaseUrl()) {
+          throw new StaticHostApiConfigError();
         }
         throw new Error('The server returned an unexpected response format. Please try again.');
       }
@@ -119,7 +179,15 @@ Strictly obey these rules:
 5. Avoid fear-based language. Include balanced benefits AND practical drawbacks/trade-offs.
 6. Return valid JSON ONLY matching the exact requested JSON keys.`;
 
-function extractJsonObjectFromText(rawText: string): Record<string, unknown> {
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
+];
+
+export function extractJsonObjectFromText(rawText: string): Record<string, unknown> {
   const trimmed = rawText.trim();
   const unfenced = trimmed
     .replace(/^```(?:json)?\s*/i, '')
@@ -137,12 +205,46 @@ function extractJsonObjectFromText(rawText: string): Record<string, unknown> {
   }
 }
 
-function buildGeminiEndpoint(rawUrl: string, model: string): string {
+export function extractGeminiResponseText(body: Record<string, unknown>): string {
+  const candidates = body.candidates as Array<{
+    content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+  }>;
+  const parts = candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts) || parts.length === 0) return '';
+
+  const nonThoughtTexts = parts
+    .filter((p) => p && !p.thought && typeof p.text === 'string' && p.text.trim().length > 0)
+    .map((p) => p.text as string);
+
+  if (nonThoughtTexts.length > 0) {
+    return nonThoughtTexts.join('\n');
+  }
+  return parts.find((p) => typeof p?.text === 'string')?.text || '';
+}
+
+export function extractOpenAiResponseText(body: Record<string, unknown>): string {
+  const choices = body.choices as Array<{
+    message?: {
+      content?: string | Array<{ type?: string; text?: string }>;
+    };
+  }>;
+  const content = choices?.[0]?.message?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter((item) => item && typeof item.text === 'string')
+      .map((item) => item.text as string)
+      .join('\n');
+  }
+  return '';
+}
+
+export function buildGeminiEndpoint(rawUrl: string, model: string): string {
   const clean = rawUrl.trim().replace(/\/+$/, '');
   if (clean.includes(':generateContent')) {
     return clean;
   }
-  const cleanModel = (model.trim() || 'gemini-3.1-flash-lite').replace(/^models\//, '');
+  const cleanModel = (model.trim() || 'gemini-2.5-flash').replace(/^models\//, '');
   if (clean.endsWith('/v1beta') || clean.endsWith('/v1')) {
     return `${clean}/models/${cleanModel}:generateContent`;
   }
@@ -152,15 +254,130 @@ function buildGeminiEndpoint(rawUrl: string, model: string): string {
   return `${clean}/v1beta/models/${cleanModel}:generateContent`;
 }
 
-function buildOpenAiEndpoint(rawUrl: string): string {
+export function buildOpenAiEndpoint(rawUrl: string): string {
   const clean = rawUrl.trim().replace(/\/+$/, '');
   if (clean.endsWith('/chat/completions') || clean.endsWith('/completions')) {
     return clean;
   }
-  if (clean.endsWith('/v1')) {
-    return `${clean}/chat/completions`;
+  try {
+    const parsed = new URL(clean);
+    if (!parsed.pathname || parsed.pathname === '/') {
+      return `${clean}/v1/chat/completions`;
+    }
+  } catch {
+    // Fallback for non-standard or relative URLs
   }
   return `${clean}/chat/completions`;
+}
+
+export function buildGeminiModelCandidates(configuredModel: string): string[] {
+  const primary = configuredModel.trim().replace(/^models\//, '') || 'gemini-2.5-flash';
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const candidate of [primary, ...GEMINI_FALLBACK_MODELS]) {
+    if (candidate && !seen.has(candidate)) {
+      seen.add(candidate);
+      ordered.push(candidate);
+    }
+  }
+  return ordered;
+}
+
+function isInvalidApiKeyError(status: number, message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    status === 401 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('invalid api key') ||
+    lower.includes('incorrect api key') ||
+    lower.includes('unauthorized') ||
+    (status === 403 && lower.includes('permission_denied') && !lower.includes('model'))
+  );
+}
+
+function isRetryableProviderStatus(status: number, message: string): boolean {
+  const lower = message.toLowerCase();
+  if (isInvalidApiKeyError(status, message)) return false;
+  return (
+    status === 404 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    lower.includes('not found') ||
+    lower.includes('high demand') ||
+    lower.includes('unavailable') ||
+    lower.includes('overloaded') ||
+    lower.includes('quota')
+  );
+}
+
+async function callGeminiProviderAttempt(
+  config: CustomApiConfig,
+  modelName: string,
+  prompt: string,
+  images: ImageInputPayload[],
+  timeoutMs: number
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; status: number; message: string }> {
+  const endpoint = buildGeminiEndpoint(config.providerUrl, modelName);
+  const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+  for (const img of images.slice(0, 4)) {
+    parts.push({
+      inlineData: {
+        mimeType: img.mimeType || 'image/jpeg',
+        data: img.base64,
+      },
+    });
+  }
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': config.apiKey.trim(),
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: CLIENT_SYSTEM_RULES }] },
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+        },
+      }),
+      signal: controller.signal,
+    });
+
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      const errMsg =
+        (body.error as { message?: string } | undefined)?.message ||
+        `Gemini provider returned HTTP ${res.status}`;
+      return { ok: false, status: res.status, message: errMsg };
+    }
+
+    const text = extractGeminiResponseText(body);
+    return { ok: true, data: extractJsonObjectFromText(text) };
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AbortError') {
+      return {
+        ok: false,
+        status: 504,
+        message: 'Gemini request timed out under network load.',
+      };
+    }
+    return {
+      ok: false,
+      status: 0,
+      message: err instanceof Error ? err.message : 'Network error calling Gemini API.',
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 async function callCustomProviderJson(
@@ -169,112 +386,122 @@ async function callCustomProviderJson(
   images: ImageInputPayload[] = []
 ): Promise<Record<string, unknown>> {
   const format = detectProviderFormat(config);
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 32000);
 
-  try {
-    if (format === 'gemini') {
-      const endpoint = buildGeminiEndpoint(config.providerUrl, config.model);
-      const parts: Array<Record<string, unknown>> = [{ text: prompt }];
-      for (const img of images.slice(0, 4)) {
-        parts.push({
-          inlineData: {
-            mimeType: img.mimeType || 'image/jpeg',
-            data: img.base64,
-          },
-        });
+  if (format === 'gemini') {
+    const modelCandidates = buildGeminiModelCandidates(config.model);
+    let lastError = 'Unable to reach Gemini API.';
+
+    for (let i = 0; i < modelCandidates.length; i += 1) {
+      const candidateModel = modelCandidates[i];
+      if (i > 0) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(400 * i, 1200)));
       }
+      const attempt = await callGeminiProviderAttempt(
+        config,
+        candidateModel,
+        prompt,
+        images,
+        45000
+      );
+      if (attempt.ok) {
+        return attempt.data;
+      }
+      lastError = attempt.message;
+      if (isInvalidApiKeyError(attempt.status, attempt.message)) {
+        throw new Error(
+          'Your Gemini API key appears invalid or lacks permission. Please verify and save your key.'
+        );
+      }
+      if (!isRetryableProviderStatus(attempt.status, attempt.message)) {
+        throw new Error(attempt.message);
+      }
+    }
 
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': config.apiKey,
-        },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: CLIENT_SYSTEM_RULES }] },
-          contents: [{ role: 'user', parts }],
-          generationConfig: {
-            responseMimeType: 'application/json',
+    throw new Error(lastError);
+  }
+
+  // OpenAI-compatible REST endpoint with transient retry
+  const endpoint = buildOpenAiEndpoint(config.providerUrl);
+  const modelName = config.model.trim() || 'gpt-4o-mini';
+
+  const userContent: string | Array<Record<string, unknown>> =
+    images.length > 0
+      ? [
+          { type: 'text', text: prompt },
+          ...images.slice(0, 4).map((img) => ({
+            type: 'image_url',
+            image_url: {
+              url: `data:${img.mimeType || 'image/jpeg'};base64,${img.base64}`,
+            },
+          })),
+        ]
+      : prompt;
+
+  const maxAttempts = 2;
+  let lastError = 'Unable to reach custom AI provider.';
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 45000);
+
+    try {
+      const makeRequest = async (withJsonFormat: boolean) =>
+        fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${config.apiKey.trim()}`,
           },
-        }),
-        signal: controller.signal,
-      });
+          body: JSON.stringify({
+            model: modelName,
+            messages: [
+              { role: 'system', content: CLIENT_SYSTEM_RULES },
+              { role: 'user', content: userContent },
+            ],
+            ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+          }),
+          signal: controller.signal,
+        });
+
+      let res = await makeRequest(true);
+      if (res.status === 400) {
+        res = await makeRequest(false);
+      }
 
       const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) {
         const errMsg =
           (body.error as { message?: string } | undefined)?.message ||
-          `Custom Gemini provider returned HTTP ${res.status}`;
+          `Custom provider returned HTTP ${res.status}`;
+        if (isInvalidApiKeyError(res.status, errMsg)) {
+          throw new Error(
+            'Your API key was rejected by the provider. Please verify and save your API key.'
+          );
+        }
+        if (attempt < maxAttempts && (res.status === 429 || res.status >= 500)) {
+          lastError = errMsg;
+          window.clearTimeout(timer);
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          continue;
+        }
         throw new Error(errMsg);
       }
 
-      const candidates = body.candidates as Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-      const text = candidates?.[0]?.content?.parts?.[0]?.text || '';
+      const text = extractOpenAiResponseText(body);
       return extractJsonObjectFromText(text);
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        lastError = 'Custom AI provider timed out. Check the Provider URL and try again.';
+        if (attempt < maxAttempts) continue;
+        throw new Error(lastError);
+      }
+      throw err instanceof Error ? err : new Error(lastError);
+    } finally {
+      window.clearTimeout(timer);
     }
-
-    // OpenAI-compatible REST endpoint
-    const endpoint = buildOpenAiEndpoint(config.providerUrl);
-    const modelName = config.model.trim() || 'gpt-4o-mini';
-
-    const userContent: string | Array<Record<string, unknown>> =
-      images.length > 0
-        ? [
-            { type: 'text', text: prompt },
-            ...images.slice(0, 4).map((img) => ({
-              type: 'image_url',
-              image_url: {
-                url: `data:${img.mimeType || 'image/jpeg'};base64,${img.base64}`,
-              },
-            })),
-          ]
-        : prompt;
-
-    const makeRequest = async (withJsonFormat: boolean) =>
-      fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${config.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: modelName,
-          messages: [
-            { role: 'system', content: CLIENT_SYSTEM_RULES },
-            { role: 'user', content: userContent },
-          ],
-          ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
-        }),
-        signal: controller.signal,
-      });
-
-    let res = await makeRequest(true);
-    if (res.status === 400) {
-      res = await makeRequest(false);
-    }
-
-    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok) {
-      const errMsg =
-        (body.error as { message?: string } | undefined)?.message ||
-        `Custom provider returned HTTP ${res.status}`;
-      throw new Error(errMsg);
-    }
-
-    const choices = body.choices as Array<{ message?: { content?: string } }>;
-    const text = choices?.[0]?.message?.content || '';
-    return extractJsonObjectFromText(text);
-  } catch (err) {
-    if ((err as { name?: string })?.name === 'AbortError') {
-      throw new Error('Custom AI provider timed out. Check the Provider URL and try again.');
-    }
-    throw err;
-  } finally {
-    window.clearTimeout(timer);
   }
+
+  throw new Error(lastError);
 }
 
 export async function testApiConnection(
@@ -303,6 +530,14 @@ export async function testApiConnection(
         message: err instanceof Error ? err.message : 'Unable to reach custom AI provider.',
       };
     }
+  }
+
+  if (isStaticHostWithoutBackend()) {
+    return {
+      ok: false,
+      message:
+        'Static hosting has no built-in server. Select "Custom Provider URL & API Key" to connect your own Gemini/OpenAI/OpenRouter/Groq key directly.',
+    };
   }
 
   try {
@@ -383,7 +618,7 @@ const REPORT_JSON_TEMPLATE = `{
 export async function extractLabelFromImages(
   images: ImageInputPayload[]
 ): Promise<ExtractionResult> {
-  if (hasCustomAiProvider()) {
+  if (shouldUseCustomProvider()) {
     const cfg = loadCustomApiConfig();
     const raw = await callCustomProviderJson(
       cfg,
@@ -393,7 +628,22 @@ export async function extractLabelFromImages(
     );
     return validateAndNormalizeExtraction(raw);
   }
-  return postJson<ExtractionResult>(apiUrl('/api/extract'), { images });
+  assertAiExecutionAvailable();
+  try {
+    return await postJson<ExtractionResult>(apiUrl('/api/extract'), { images });
+  } catch (err) {
+    const cfg = loadCustomApiConfig();
+    if (hasSavedCustomCredentials(cfg)) {
+      const raw = await callCustomProviderJson(
+        cfg,
+        `Inspect these product packaging images and extract visible product details + exact ingredient list as JSON:
+{"productName":"string","brand":"string","category":"string","productType":"string","visibleClaims":["string"],"explicitlyDeclaredAllergens":["string"],"extractedIngredients":["string"],"uncertainSegments":["string"],"rawExtractedText":"string","extractionConfidence":"High | Partial | Low","imageQualityNote":"string"}`,
+        images
+      );
+      return validateAndNormalizeExtraction(raw);
+    }
+    throw err;
+  }
 }
 
 export async function extractLabelFromImage(
@@ -410,7 +660,7 @@ export async function quickAnalyzeLabel(payload: {
     beginnerTerminology?: boolean;
   };
 }): Promise<ProductReport> {
-  if (hasCustomAiProvider()) {
+  if (shouldUseCustomProvider()) {
     const cfg = loadCustomApiConfig();
     const raw = await callCustomProviderJson(
       cfg,
@@ -419,7 +669,21 @@ export async function quickAnalyzeLabel(payload: {
     );
     return validateAndNormalizeReport(raw);
   }
-  return postJson<ProductReport>(apiUrl('/api/quick-analyze'), payload);
+  assertAiExecutionAvailable();
+  try {
+    return await postJson<ProductReport>(apiUrl('/api/quick-analyze'), payload);
+  } catch (err) {
+    const cfg = loadCustomApiConfig();
+    if (hasSavedCustomCredentials(cfg)) {
+      const raw = await callCustomProviderJson(
+        cfg,
+        `Inspect the uploaded product packaging images and immediately generate a complete plain-English LabelLens report JSON matching this exact structure:\n${REPORT_JSON_TEMPLATE}`,
+        payload.images
+      );
+      return validateAndNormalizeReport(raw);
+    }
+    throw err;
+  }
 }
 
 export async function analyzeProductLabel(payload: {
@@ -440,8 +704,7 @@ export async function analyzeProductLabel(payload: {
     beginnerTerminology?: boolean;
   };
 }): Promise<ProductReport> {
-  if (hasCustomAiProvider()) {
-    const cfg = loadCustomApiConfig();
+  const buildPromptAndImgs = () => {
     const imgs: ImageInputPayload[] = payload.images?.length
       ? payload.images
       : payload.imageBase64 && payload.mimeType
@@ -455,7 +718,12 @@ Category: ${payload.category || 'Supplements & Other'}
 Ingredients: ${payload.extractedIngredients.join(', ')}
 Visible Claims: ${(payload.visibleClaims || []).join(', ') || 'None'}
 Declared Allergens: ${(payload.explicitlyDeclaredAllergens || []).join(', ') || 'None'}`;
+    return { imgs, prompt };
+  };
 
+  if (shouldUseCustomProvider()) {
+    const cfg = loadCustomApiConfig();
+    const { imgs, prompt } = buildPromptAndImgs();
     const raw = await callCustomProviderJson(cfg, prompt, imgs);
     return validateAndNormalizeReport(raw, {
       name: payload.productName,
@@ -464,7 +732,23 @@ Declared Allergens: ${(payload.explicitlyDeclaredAllergens || []).join(', ') || 
       extractedText: payload.rawText || payload.extractedIngredients.join(', '),
     });
   }
-  return postJson<ProductReport>(apiUrl('/api/analyze'), payload);
+  assertAiExecutionAvailable();
+  try {
+    return await postJson<ProductReport>(apiUrl('/api/analyze'), payload);
+  } catch (err) {
+    const cfg = loadCustomApiConfig();
+    if (hasSavedCustomCredentials(cfg)) {
+      const { imgs, prompt } = buildPromptAndImgs();
+      const raw = await callCustomProviderJson(cfg, prompt, imgs);
+      return validateAndNormalizeReport(raw, {
+        name: payload.productName,
+        brand: payload.brand,
+        category: payload.category,
+        extractedText: payload.rawText || payload.extractedIngredients.join(', '),
+      });
+    }
+    throw err;
+  }
 }
 
 export async function compareProductsWithAI(
@@ -472,9 +756,10 @@ export async function compareProductsWithAI(
   productB: ProductReport,
   preferences: UserPreferences
 ): Promise<ComparisonSummary> {
-  if (hasCustomAiProvider()) {
+  const base = computeDeterministicComparison(productA, productB, preferences);
+
+  if (shouldUseCustomProvider()) {
     const cfg = loadCustomApiConfig();
-    const base = computeDeterministicComparison(productA, productB, preferences);
     try {
       const raw = await callCustomProviderJson(
         cfg,
@@ -523,18 +808,27 @@ User Preferences: Fragrance-free=${preferences.fragranceFree}, Minimal=${prefere
       return base;
     }
   }
-  return postJson<ComparisonSummary>(apiUrl('/api/compare'), {
-    productA,
-    productB,
-    preferences,
-  });
+
+  if (isStaticHostWithoutBackend()) {
+    return base;
+  }
+
+  try {
+    return await postJson<ComparisonSummary>(apiUrl('/api/compare'), {
+      productA,
+      productB,
+      preferences,
+    });
+  } catch {
+    return base;
+  }
 }
 
 export async function lookupIngredient(
   ingredientName: string,
   productContext?: string
 ): Promise<IngredientLookupResult> {
-  if (hasCustomAiProvider()) {
+  if (shouldUseCustomProvider()) {
     const cfg = loadCustomApiConfig();
     const raw = await callCustomProviderJson(
       cfg,
@@ -543,10 +837,24 @@ export async function lookupIngredient(
     );
     return validateAndNormalizeIngredientLookup(raw, ingredientName);
   }
-  return postJson<IngredientLookupResult>(apiUrl('/api/ingredient'), {
-    ingredientName,
-    productContext,
-  });
+  assertAiExecutionAvailable();
+  try {
+    return await postJson<IngredientLookupResult>(apiUrl('/api/ingredient'), {
+      ingredientName,
+      productContext,
+    });
+  } catch (err) {
+    const cfg = loadCustomApiConfig();
+    if (hasSavedCustomCredentials(cfg)) {
+      const raw = await callCustomProviderJson(
+        cfg,
+        `Explain the ingredient "${ingredientName}"${productContext ? ` (context: ${productContext})` : ''} objectively in plain English as JSON:
+{"name":"string","otherNames":["string"],"whatItIs":"string","commonPurpose":"string","commonUses":["string"],"potentialBenefits":["string"],"knownLimitations":["string"],"sensitivitiesAndPrecautions":["string"],"uncertaintyNote":"string"}`
+      );
+      return validateAndNormalizeIngredientLookup(raw, ingredientName);
+    }
+    throw err;
+  }
 }
 
 export async function askLabelLensAssistant(payload: {
@@ -554,8 +862,7 @@ export async function askLabelLensAssistant(payload: {
   relevantRecords: RetrievedUserRecord[];
   preferences: UserPreferences;
 }): Promise<AskAssistantResponse> {
-  if (hasCustomAiProvider()) {
-    const cfg = loadCustomApiConfig();
+  const runCustomAsk = async (cfg: CustomApiConfig): Promise<AskAssistantResponse> => {
     const records = payload.relevantRecords || [];
     const prefs = payload.preferences || DEFAULT_PREFERENCES;
     const recordsText =
@@ -600,6 +907,19 @@ ${recordsText}`
       citedItems,
       hasSufficientData: Boolean(raw.hasSufficientData && records.length > 0),
     };
+  };
+
+  if (shouldUseCustomProvider()) {
+    return runCustomAsk(loadCustomApiConfig());
   }
-  return postJson<AskAssistantResponse>(apiUrl('/api/ask'), payload);
+  assertAiExecutionAvailable();
+  try {
+    return await postJson<AskAssistantResponse>(apiUrl('/api/ask'), payload);
+  } catch (err) {
+    const cfg = loadCustomApiConfig();
+    if (hasSavedCustomCredentials(cfg)) {
+      return runCustomAsk(cfg);
+    }
+    throw err;
+  }
 }

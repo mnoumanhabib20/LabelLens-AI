@@ -15,11 +15,13 @@ import {
 } from 'lucide-react';
 import { isFirebaseConfigured } from '../firebase';
 import type { UserProfile } from '../types/labellens';
-import { testApiConnection } from '../utils/api';
+import { checkBuiltInServerHealth, testApiConnection } from '../utils/api';
 import {
   type ApiProviderFormat,
   type CustomApiConfig,
+  hasSavedCustomCredentials,
   loadCustomApiConfig,
+  PROVIDER_PRESETS,
   resetCustomApiConfig,
   saveCustomApiConfig,
 } from '../utils/customApiConfig';
@@ -34,44 +36,30 @@ interface ProfileViewProps {
   onSignIn: () => Promise<void> | void;
 }
 
-const PROVIDER_PRESETS: Array<{
-  label: string;
-  providerUrl: string;
-  model: string;
-  providerFormat: ApiProviderFormat;
-}> = [
-  {
-    label: 'Google Gemini',
-    providerUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-3.1-flash-lite',
-    providerFormat: 'gemini',
-  },
-  {
-    label: 'OpenAI',
-    providerUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-    providerFormat: 'openai',
-  },
-  {
-    label: 'OpenRouter',
-    providerUrl: 'https://openrouter.ai/api/v1',
-    model: 'google/gemini-2.5-flash',
-    providerFormat: 'openai',
-  },
-  {
-    label: 'Groq',
-    providerUrl: 'https://api.groq.com/openai/v1',
-    model: 'llama-3.3-70b-versatile',
-    providerFormat: 'openai',
-  },
-];
-
 function ApiProviderSection() {
   const [apiConfig, setApiConfig] = useState<CustomApiConfig>(() => loadCustomApiConfig());
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [builtInStatus, setBuiltInStatus] = useState<{
+    checked: boolean;
+    ok: boolean;
+    geminiConfigured: boolean;
+    isStaticHost: boolean;
+  }>({ checked: false, ok: false, geminiConfigured: false, isStaticHost: false });
+
+  useEffect(() => {
+    let active = true;
+    void checkBuiltInServerHealth(apiConfig.backendBaseUrl).then((res) => {
+      if (active) {
+        setBuiltInStatus({ checked: true, ...res });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [apiConfig.backendBaseUrl]);
 
   const updateConfig = (patch: Partial<CustomApiConfig>) => {
     setApiConfig((prev) => ({ ...prev, ...patch }));
@@ -84,8 +72,10 @@ function ApiProviderSection() {
     setApiConfig(saved);
     setSavedNotice(
       saved.mode === 'custom'
-        ? 'Custom AI Provider URL and API Key saved in your browser.'
-        : 'Saved default LabelLens API configuration.'
+        ? 'Additional Custom API Provider saved in your browser.'
+        : hasSavedCustomCredentials(saved)
+        ? 'Built-in API active (with your additional Custom API saved as automatic backup).'
+        : 'Saved Built-in LabelLens API configuration.'
     );
   };
 
@@ -106,7 +96,7 @@ function ApiProviderSection() {
     const def = resetCustomApiConfig();
     setApiConfig(def);
     setTestResult(null);
-    setSavedNotice('Reset to default LabelLens AI configuration.');
+    setSavedNotice('Reset to Built-in LabelLens AI API.');
   };
 
   return (
@@ -121,7 +111,7 @@ function ApiProviderSection() {
               AI Provider &amp; Custom API Configuration
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Use the built-in LabelLens Gemini backend or connect your own AI Provider URL and API Key (stored privately in your browser).
+              Use the built-in LabelLens Gemini API automatically, or add your own additional Provider URL and API Key (stored privately in your browser).
             </p>
           </div>
         </div>
@@ -132,30 +122,54 @@ function ApiProviderSection() {
         <button
           type="button"
           onClick={() => updateConfig({ mode: 'default' })}
-          className={`text-left rounded-lg border p-3.5 transition-colors ${
+          className={`text-left rounded-lg border p-3.5 transition-colors space-y-1.5 ${
             apiConfig.mode === 'default'
               ? 'border-emerald-600 bg-emerald-50/70'
               : 'border-slate-200 bg-slate-50 hover:bg-slate-100/70'
           }`}
         >
-          <p className="text-xs font-semibold text-slate-900">Default LabelLens Server API</p>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            Uses the configured backend server &amp; Gemini integration automatically.
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-slate-900">Built-in LabelLens API</p>
+            {builtInStatus.checked && (
+              <span
+                className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                  builtInStatus.geminiConfigured
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {builtInStatus.geminiConfigured
+                  ? 'Active'
+                  : builtInStatus.isStaticHost
+                  ? 'Needs Backend URL'
+                  : 'Server Key Missing'}
+              </span>
+            )}
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Uses the built-in server Gemini API automatically. Any saved additional key acts as backup.
           </p>
         </button>
 
         <button
           type="button"
           onClick={() => updateConfig({ mode: 'custom' })}
-          className={`text-left rounded-lg border p-3.5 transition-colors ${
+          className={`text-left rounded-lg border p-3.5 transition-colors space-y-1.5 ${
             apiConfig.mode === 'custom'
               ? 'border-emerald-600 bg-emerald-50/70'
               : 'border-slate-200 bg-slate-50 hover:bg-slate-100/70'
           }`}
         >
-          <p className="text-xs font-semibold text-slate-900">Custom Provider URL &amp; API Key</p>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            Connect Gemini, OpenAI, OpenRouter, Groq, or any OpenAI-compatible endpoint directly.
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-slate-900">Add Your Own Additional API</p>
+            {hasSavedCustomCredentials(apiConfig) && (
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                Key Saved
+              </span>
+            )}
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Connect Gemini, OpenAI, OpenRouter, Groq, or any custom Provider URL &amp; API Key.
           </p>
         </button>
       </div>
@@ -258,7 +272,7 @@ function ApiProviderSection() {
                 type="text"
                 value={apiConfig.model}
                 onChange={(e) => updateConfig({ model: e.target.value })}
-                placeholder="gemini-3.1-flash-lite or gpt-4o-mini"
+                placeholder="gemini-2.5-flash or gpt-4o-mini"
                 className="w-full h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-600 focus:bg-white"
               />
             </div>

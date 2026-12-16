@@ -5,7 +5,14 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
-import { auth, authFetch, BackendUnavailableError, googleProvider, isFirebaseConfigured } from '../firebase';
+import {
+  auth,
+  authFetch,
+  BackendUnavailableError,
+  firebaseProjectId,
+  googleProvider,
+  isFirebaseConfigured,
+} from '../firebase';
 import type { UserProfile } from '../types/labellens';
 import {
   clearLocalUidWorkspace,
@@ -19,8 +26,26 @@ export async function signInWithGoogle(): Promise<User | null> {
       'Google Sign-In is not configured for this deployment. Add Firebase config or open Sample Preview mode.'
     );
   }
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user;
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const msg = (err as { message?: string })?.message || '';
+    if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      throw new Error(
+        `Domain "${host}" is not authorized for Google Sign-In yet. Add "${host}" in Firebase Console (Project: ${firebaseProjectId || 'your project'}) → Authentication → Settings → Authorized domains.`
+      );
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error('Sign-in popup was blocked by your browser. Please allow popups for this site and try again.');
+    }
+    if (code === 'auth/popup-closed-by-user') {
+      throw new Error('Google Sign-In popup was closed before finishing.');
+    }
+    throw err;
+  }
 }
 
 export async function signOutUser(): Promise<void> {

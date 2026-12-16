@@ -17,6 +17,10 @@ export interface ProcessedImage {
   rotationDegrees: number;
 }
 
+function estimateBase64Bytes(base64: string): number {
+  return Math.max(1024, Math.round((base64.length * 3) / 4));
+}
+
 export function validateImageFile(file: File): string | null {
   const lowerName = file.name.toLowerCase();
   const hasValidExt =
@@ -29,8 +33,8 @@ export function validateImageFile(file: File): string | null {
     return 'Unsupported file format. Please upload a JPG, JPEG, PNG, or WEBP image.';
   }
 
-  if (file.size > 10 * 1024 * 1024) {
-    return 'Image file is larger than 10 MB. Please choose a smaller photograph.';
+  if (file.size > 20 * 1024 * 1024) {
+    return 'Image file is larger than 20 MB. Please choose a smaller photograph.';
   }
 
   return null;
@@ -70,7 +74,7 @@ export async function processImageFile(
     dataUrl: optimizedDataUrl,
     thumbnailDataUrl,
     fileName: file.name,
-    sizeBytes: file.size,
+    sizeBytes: estimateBase64Bytes(base64),
     label,
     rotationDegrees: 0,
   };
@@ -112,6 +116,7 @@ export async function rotateProcessedImage90(image: ProcessedImage): Promise<Pro
     mimeType,
     dataUrl: rotatedDataUrl,
     thumbnailDataUrl,
+    sizeBytes: estimateBase64Bytes(base64),
     rotationDegrees: (image.rotationDegrees + 90) % 360,
   };
 }

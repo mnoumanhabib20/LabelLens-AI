@@ -44,6 +44,7 @@ if (hasConfig) {
 }
 
 export const isFirebaseConfigured = Boolean(app && authInstance && providerInstance);
+export const firebaseProjectId = firebaseConfig.projectId;
 export const firebaseApp = app;
 export const auth = authInstance as Auth;
 export const googleProvider = providerInstance;

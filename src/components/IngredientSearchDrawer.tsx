@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import { AlertCircle, BookOpen, Heart, Loader2, Search, X } from 'lucide-react';
 import { SAMPLE_INGREDIENT_DICTIONARY } from '../data/samples';
 import type { IngredientLookupResult } from '../types/labellens';
-import { lookupIngredient } from '../utils/api';
+import { isStaticHostApiError, lookupIngredient } from '../utils/api';
 import { normalizeIngredientName } from '../utils/labellensLogic';
+import { QuickApiConnectCard } from './QuickApiConnectCard';
 
 const EXAMPLE_SEARCHES = [
   'Niacinamide',
@@ -20,6 +21,7 @@ interface IngredientSearchDrawerProps {
   canSaveIngredient?: boolean;
   savedIngredientKeys?: Set<string>;
   onSaveIngredient?: (lookup: IngredientLookupResult) => void;
+  onOpenProfileApi?: () => void;
   onClose: () => void;
 }
 
@@ -30,12 +32,14 @@ export function IngredientSearchDrawer({
   canSaveIngredient = false,
   savedIngredientKeys,
   onSaveIngredient,
+  onOpenProfileApi,
   onClose,
 }: IngredientSearchDrawerProps) {
   const [query, setQuery] = useState(initialQuery);
   const [result, setResult] = useState<IngredientLookupResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isApiConfigError, setIsApiConfigError] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -59,6 +63,7 @@ export function IngredientSearchDrawer({
     if (!clean) return;
     setLoading(true);
     setError(null);
+    setIsApiConfigError(false);
 
     try {
       const data = await lookupIngredient(clean, context);
@@ -68,6 +73,7 @@ export function IngredientSearchDrawer({
       if (sampleMatch) {
         setResult(sampleMatch);
       } else {
+        setIsApiConfigError(isStaticHostApiError(err));
         setError(
           err instanceof Error
             ? err.message
@@ -169,9 +175,25 @@ export function IngredientSearchDrawer({
           )}
 
           {!loading && error && (
-            <div role="alert" className="p-4 rounded-lg bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-800">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{error}</span>
+            <div role="alert" className="space-y-3">
+              <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 flex items-start gap-2.5 text-xs text-slate-800">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{error}</span>
+              </div>
+              {isApiConfigError && (
+                <QuickApiConnectCard
+                  actionLabel="Save Key & Explain Ingredient"
+                  onConnected={() => void runLookup(query, productContext)}
+                  onOpenProfile={
+                    onOpenProfileApi
+                      ? () => {
+                          onClose();
+                          onOpenProfileApi();
+                        }
+                      : undefined
+                  }
+                />
+              )}
             </div>
           )}
 
