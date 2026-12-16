@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import express, { type Request, type Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +20,7 @@ import type {
   UserPreferences,
 } from './src/types/labellens.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { isDatabaseConfigured } from './src/db/index.ts';
 import {
   deleteAnalysesBulkRows,
   deleteAnalysisRow,
@@ -76,7 +78,7 @@ interface ImagePayloadItem {
 }
 
 function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw Object.assign(
       new Error(
@@ -85,8 +87,10 @@ function getAiClient(): GoogleGenAI {
       { statusCode: 403 }
     );
   }
+  const isVertexExpress = apiKey.startsWith('AQ.');
   return new GoogleGenAI({
     apiKey,
+    ...(isVertexExpress ? { vertexai: true } : {}),
     httpOptions: {
       timeout: 16000,
       headers: {
@@ -192,12 +196,20 @@ async function generateFastJson(
     responseSchema: Record<string, unknown>;
   }
 ) {
-  const attempts: Array<{ model: string; thinkingLevel?: ThinkingLevel; delayMs: number }> = [
-    { model: FAST_MODEL_NAME, delayMs: 0 },
-    { model: SECONDARY_FAST_MODEL_NAME, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 250 },
-    { model: FAST_MODEL_NAME, delayMs: 600 },
-    { model: FALLBACK_MODEL_NAME, thinkingLevel: ThinkingLevel.LOW, delayMs: 1000 },
-  ];
+  const isVertexExpress = Boolean(process.env.GEMINI_API_KEY?.trim().startsWith('AQ.'));
+  const attempts: Array<{ model: string; thinkingLevel?: ThinkingLevel; delayMs: number }> =
+    isVertexExpress
+      ? [
+          { model: 'gemini-2.5-flash', delayMs: 0 },
+          { model: 'gemini-2.5-flash-lite', delayMs: 250 },
+          { model: FAST_MODEL_NAME, delayMs: 600 },
+        ]
+      : [
+          { model: FAST_MODEL_NAME, delayMs: 0 },
+          { model: SECONDARY_FAST_MODEL_NAME, thinkingLevel: ThinkingLevel.MINIMAL, delayMs: 250 },
+          { model: FAST_MODEL_NAME, delayMs: 600 },
+          { model: FALLBACK_MODEL_NAME, thinkingLevel: ThinkingLevel.LOW, delayMs: 1000 },
+        ];
 
   let lastErr: unknown;
   for (let i = 0; i < attempts.length; i += 1) {
@@ -412,10 +424,14 @@ async function startServer() {
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    const hasKey = Boolean(
-      process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
-    );
-    res.json({ ok: true, geminiConfigured: hasKey });
+    const rawKey = process.env.GEMINI_API_KEY?.trim() || '';
+    const hasKey = Boolean(rawKey && rawKey !== 'MY_GEMINI_API_KEY');
+    res.json({
+      ok: true,
+      geminiConfigured: hasKey,
+      geminiMode: rawKey.startsWith('AQ.') ? 'vertex-express' : hasKey ? 'developer-api' : 'none',
+      databaseConfigured: isDatabaseConfigured(),
+    });
   });
 
   // FAST SINGLE-SHOT PHOTO SCAN -> REPORT
@@ -991,6 +1007,16 @@ Strict Rules:
   // ============================================================================
   // PROTECTED CLOUD SQL WORKSPACE ROUTES (/api/db/*)
   // ============================================================================
+  app.use('/api/db', (_req: Request, res: Response, next) => {
+    if (!isDatabaseConfigured()) {
+      return res.status(503).json({
+        error: 'Database storage is not configured on this backend instance.',
+        code: 'DATABASE_UNCONFIGURED',
+      });
+    }
+    return next();
+  });
+
   const sendDbError = (res: Response, err: unknown, fallback: string) => {
     const msg = err instanceof Error && err.message ? err.message : fallback;
     const status = msg.includes('cannot be empty') || msg.includes('not found') ? 400 : 500;
@@ -1249,10 +1275,21 @@ Strict Rules:
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('/{*splat}', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+    const indexHtmlPath = path.join(distDir, 'index.html');
+    if (fs.existsSync(indexHtmlPath)) {
+      app.use(express.static(distDir));
+      app.get('/{*splat}', (_req: Request, res: Response) => {
+        res.sendFile(indexHtmlPath);
+      });
+    } else {
+      app.get('/', (_req: Request, res: Response) => {
+        res.json({
+          ok: true,
+          service: 'LabelLens AI Backend API',
+          health: '/api/health',
+        });
+      });
+    }
   }
 
   const port = Number(process.env.PORT) || 3000;

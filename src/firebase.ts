@@ -100,6 +100,9 @@ export async function authFetch<T>(
         typeof data.error === 'string' && data.error.trim()
           ? data.error
           : `Request failed with status ${res.status}`;
+      if (res.status === 503 || data.code === 'DATABASE_UNCONFIGURED') {
+        throw new BackendUnavailableError(msg);
+      }
       throw new Error(msg);
     }
 

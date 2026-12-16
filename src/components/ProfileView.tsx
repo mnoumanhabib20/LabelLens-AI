@@ -223,7 +223,7 @@ function ApiProviderSection() {
                   type={showKey ? 'text' : 'password'}
                   value={apiConfig.apiKey}
                   onChange={(e) => updateConfig({ apiKey: e.target.value })}
-                  placeholder="Enter your provider API key"
+                  placeholder="Paste API key (AQ...., AIza..., sk-..., etc.)"
                   autoComplete="off"
                   className="w-full h-10 pl-3 pr-10 rounded-lg bg-slate-50 border border-slate-200 text-sm focus:outline-none focus:border-emerald-600 focus:bg-white"
                 />
@@ -241,7 +241,7 @@ function ApiProviderSection() {
                 </button>
               </div>
               <p className="text-[11px] text-slate-500">
-                Stored only in your browser&apos;s local storage and never saved to shared databases.
+                Supports Google Vertex AI Express (<code className="font-mono">AQ.</code>), AI Studio (<code className="font-mono">AIza</code>), OpenAI, OpenRouter, and Groq keys. Stored privately in browser local storage only.
               </p>
             </div>
 

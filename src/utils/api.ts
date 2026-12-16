@@ -239,12 +239,25 @@ export function extractOpenAiResponseText(body: Record<string, unknown>): string
   return '';
 }
 
-export function buildGeminiEndpoint(rawUrl: string, model: string): string {
+export function buildGeminiEndpoint(rawUrl: string, model: string, apiKey = ''): string {
   const clean = rawUrl.trim().replace(/\/+$/, '');
   if (clean.includes(':generateContent')) {
     return clean;
   }
   const cleanModel = (model.trim() || 'gemini-2.5-flash').replace(/^models\//, '');
+  const isVertexExpress =
+    clean.toLowerCase().includes('aiplatform.googleapis.com') || apiKey.trim().startsWith('AQ.');
+
+  if (isVertexExpress) {
+    if (clean.includes('/publishers/google/models/')) {
+      return `${clean}:generateContent`;
+    }
+    if (clean.endsWith('/publishers/google')) {
+      return `${clean}/models/${cleanModel}:generateContent`;
+    }
+    return `https://aiplatform.googleapis.com/v1/publishers/google/models/${cleanModel}:generateContent`;
+  }
+
   if (clean.endsWith('/v1beta') || clean.endsWith('/v1')) {
     return `${clean}/models/${cleanModel}:generateContent`;
   }
@@ -321,7 +334,7 @@ async function callGeminiProviderAttempt(
   images: ImageInputPayload[],
   timeoutMs: number
 ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; status: number; message: string }> {
-  const endpoint = buildGeminiEndpoint(config.providerUrl, modelName);
+  const endpoint = buildGeminiEndpoint(config.providerUrl, modelName, config.apiKey);
   const parts: Array<Record<string, unknown>> = [{ text: prompt }];
   for (const img of images.slice(0, 4)) {
     parts.push({

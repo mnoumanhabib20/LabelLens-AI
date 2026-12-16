@@ -21,12 +21,20 @@ export interface ApiProviderPreset {
 
 export const PROVIDER_PRESETS: ApiProviderPreset[] = [
   {
-    label: 'Google Gemini',
+    label: 'Google Gemini / Vertex AI',
     providerUrl: 'https://generativelanguage.googleapis.com/v1beta',
     model: 'gemini-2.5-flash',
     providerFormat: 'gemini',
-    keyPlaceholder: 'AIza...',
+    keyPlaceholder: 'AQ.... or AIza...',
     keyHelpUrl: 'https://aistudio.google.com/apikey',
+  },
+  {
+    label: 'Vertex AI Express (AQ.)',
+    providerUrl: 'https://aiplatform.googleapis.com/v1/publishers/google',
+    model: 'gemini-2.5-flash',
+    providerFormat: 'gemini',
+    keyPlaceholder: 'AQ....',
+    keyHelpUrl: 'https://console.cloud.google.com/vertex-ai',
   },
   {
     label: 'OpenAI',
@@ -132,9 +140,13 @@ export function detectProviderFormat(config: CustomApiConfig): 'gemini' | 'opena
     return config.providerFormat;
   }
   const urlLower = config.providerUrl.toLowerCase();
+  const key = config.apiKey.trim();
   if (
     urlLower.includes('generativelanguage.googleapis.com') ||
-    urlLower.includes(':generatecontent')
+    urlLower.includes('aiplatform.googleapis.com') ||
+    urlLower.includes(':generatecontent') ||
+    key.startsWith('AQ.') ||
+    key.startsWith('AIza')
   ) {
     return 'gemini';
   }

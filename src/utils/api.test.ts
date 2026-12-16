@@ -10,8 +10,9 @@ import {
   isStaticHostApiError,
   StaticHostApiConfigError,
 } from './api';
+import { DEFAULT_CUSTOM_API_CONFIG, detectProviderFormat } from './customApiConfig';
 
-test('buildGeminiEndpoint handles base URLs, v1beta paths, and full generateContent URLs', () => {
+test('buildGeminiEndpoint handles base URLs, v1beta paths, Vertex AI Express AQ. keys, and full URLs', () => {
   assert.equal(
     buildGeminiEndpoint('https://generativelanguage.googleapis.com/v1beta', 'gemini-2.5-flash'),
     'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
@@ -22,10 +23,38 @@ test('buildGeminiEndpoint handles base URLs, v1beta paths, and full generateCont
   );
   assert.equal(
     buildGeminiEndpoint(
+      'https://generativelanguage.googleapis.com/v1beta',
+      'gemini-2.5-flash',
+      'AQ.SyntheticTestKey123'
+    ),
+    'https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent'
+  );
+  assert.equal(
+    buildGeminiEndpoint(
+      'https://aiplatform.googleapis.com/v1/publishers/google',
+      'gemini-2.5-flash',
+      'AQ.SyntheticTestKey123'
+    ),
+    'https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent'
+  );
+  assert.equal(
+    buildGeminiEndpoint(
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
       'ignored'
     ),
     'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
+  );
+});
+
+test('detectProviderFormat recognizes AQ. Vertex Express keys regardless of URL', () => {
+  assert.equal(
+    detectProviderFormat({
+      ...DEFAULT_CUSTOM_API_CONFIG,
+      providerFormat: 'auto',
+      providerUrl: 'https://custom-proxy.example.com',
+      apiKey: 'AQ.SyntheticTestKey123',
+    }),
+    'gemini'
   );
 });
 
